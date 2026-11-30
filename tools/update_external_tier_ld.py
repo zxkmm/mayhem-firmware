@@ -9,9 +9,14 @@ first build tier in which the app is compiled INTO the firmware (internal).
    2  internal in tier 2 only
   -1  disabled: left out of every .ld file and not checked against
       ui_navigation.cpp or external.cmake
-The tier 0 build (<= 1 MB) is always all-external, so external_tier0.ld
-contains every enabled app; external_tierT.ld contains the apps with value 0
-or > T.
+  always  internal in every tier, including the tier 0 (<= 1 MB) build. Meant
+      for personal/bench builds.
+The baseband (m4_app_tag in main.cpp) of every app that is internal in a tier
+must be bundled into that tier's firmware: the script prints one
+"INTERNAL_TAGS_T<tier>: <tag>;<tag>" line per tier, and CMake passes the line
+for the tier being built to the baseband build.
+external_tierT.ld contains the apps with value 0 or > T. Upstream marks
+nothing "always", so the tier 0 build is all-external there.
 
 The app's section name (app_<name>) is read from the
 ".external_app.app_<name>.application_information" attribute in its sources
@@ -24,7 +29,8 @@ apps are appended alphabetically.
 
 It also verifies firmware/application/ui_navigation.cpp: an app with value N >= 1
 must be #included from "external/<dir>/" inside a "#if FLASH_TIER >= N" block,
-and an app with value 0 must not be included at all. Finally every enabled app
+an "always" app must be #included outside any FLASH_TIER block, and an app
+with value 0 must not be included at all. Finally every enabled app
 must be in external.cmake: its main.cpp in EXTCPPSRC and its section name in
 EXTAPPLIST (commented-out entries don't count). Any mismatch is reported and
 the script exits with status 1 (the .ld files are still written unless --check
@@ -42,8 +48,11 @@ TIERS = (0, 1, 2)
 BASE = 0xADB10000
 STEP = 0x10000
 LEN_K = 32
+DISABLED = -1
+ALWAYS = -2  # "always" in tier.txt: internal in every tier
 
 SECTION_RE = re.compile(r'section\(\s*"\.external_app\.app_(\w+)\.application_information"')
+M4_TAG_RE = re.compile(r"m4_app_tag[^{]*\{\s*'(.)'\s*,\s*'(.)'\s*,\s*'(.)'\s*,\s*'(.)'\s*\}")
 LD_REGION_RE = re.compile(r'ram_external_app_(\w+)\s*\(rwx\)')
 LD_SECTION_RE = re.compile(r'\.external_app_(\w+)\s*:[^{]*\{([^}]*)\}\s*>\s*ram_external_app_(\w+)')
 
@@ -57,9 +66,17 @@ def read_tier(app_dir):
     if not f.exists():
         return 0
     text = re.sub(r'(#|//).*', '', f.read_text()).strip()
-    if not re.fullmatch(r'-?\d+', text) or int(text) not in (-1, *TIERS):
-        sys.exit(f"{f}: expected a single number in {TIERS} or -1, got {text!r}")
+    if text == "always":
+        return ALWAYS
+    if not re.fullmatch(r'-?\d+', text) or int(text) not in (DISABLED, *TIERS):
+        sys.exit(f"{f}: expected a single number in {TIERS}, -1 or \"always\", got {text!r}")
     return int(text)
+
+
+def find_m4_tag(app_dir):
+    """Baseband image tag of the app (e.g. "PSIG"), or None if it has none."""
+    m = M4_TAG_RE.search((app_dir / "main.cpp").read_text(errors="ignore"))
+    return "".join(m.groups()) if m else None
 
 
 def find_section_name(app_dir):
@@ -80,7 +97,7 @@ def scan_apps():
         name = find_section_name(d)
         if name in apps:
             sys.exit(f"duplicate section name {name}: {apps[name]['dir']} and {d.name}")
-        apps[name] = {"dir": d.name, "tier": read_tier(d)}
+        apps[name] = {"dir": d.name, "tier": read_tier(d), "m4_tag": find_m4_tag(d)}
     return apps
 
 
@@ -137,7 +154,7 @@ INCLUDE_RE = re.compile(r'#\s*include\s+"external/([^/"]+)/')
 
 def check_navigation(apps):
     """Return a list of error strings for includes that don't match the tier markers."""
-    by_dir = {a["dir"]: (n, a["tier"]) for n, a in apps.items() if a["tier"] >= 0}
+    by_dir = {a["dir"]: (n, a["tier"]) for n, a in apps.items() if a["tier"] != DISABLED}
     stack, guards = [], {}
     for lineno, line in enumerate(NAV_FILE.read_text().splitlines(), 1):
         stripped = line.strip()
@@ -157,6 +174,13 @@ def check_navigation(apps):
         if tier == 0:
             for g, ln in found:
                 errors.append(f"{NAV_FILE.name}:{ln}: {d} is marked 0 (never internal) but is included")
+            continue
+        if tier == ALWAYS:
+            if not found:
+                errors.append(f"{NAV_FILE.name}: {d} is marked always but has no #include \"external/{d}/...\"")
+            for g, ln in found:
+                if g:
+                    errors.append(f"{NAV_FILE.name}:{ln}: {d} is marked always, include must not be under '#if FLASH_TIER >= {g}'")
             continue
         want = tier
         if not found:
@@ -180,7 +204,7 @@ def check_external_cmake(apps):
     listed = set(block("EXTAPPLIST").split())
     errors = []
     for name, a in sorted(apps.items()):
-        if a["tier"] < 0:
+        if a["tier"] == DISABLED:
             continue
         if a["dir"] not in srcs:
             errors.append(f"external.cmake: {a['dir']}/main.cpp is not in EXTCPPSRC (or is commented out)")
@@ -206,7 +230,17 @@ def main():
             if not args.check:
                 p.write_text(text)
         print(f"tier {tier}: {count} apps, last region ends at 0x{BASE + count * STEP - STEP + LEN_K * 1024:08X}")
-    print(f"total apps: {len(order)} enabled, {len(apps) - len(order)} disabled")
+    always = sorted(n for n in apps if apps[n]["tier"] == ALWAYS)
+    disabled = sum(1 for a in apps.values() if a["tier"] == DISABLED)
+    print(f"total apps: {len(order)} tiered, {len(always)} always internal, {disabled} disabled")
+    if always:
+        print("always internal: " + " ".join(always))
+    # Parsed by CMakeLists.txt: basebands of the apps internal in each tier get
+    # bundled into that tier's firmware (internal apps can't load them from SD)
+    for tier in TIERS:
+        tags = sorted(a["m4_tag"] for a in apps.values() if a["m4_tag"] and
+                      (a["tier"] == ALWAYS or 1 <= a["tier"] <= tier))
+        print(f"INTERNAL_TAGS_T{tier}: " + ";".join(tags))
     errors = check_navigation(apps) + check_external_cmake(apps)
     for e in errors:
         print("ERROR:", e, file=sys.stderr)

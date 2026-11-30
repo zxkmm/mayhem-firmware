@@ -91,6 +91,20 @@ if(NOT EXT_TIER_RESULT EQUAL 0)
     message(FATAL_ERROR "External app tier check failed:\n${EXT_TIER_OUTPUT}${EXT_TIER_ERROR}")
 endif()
 message(STATUS "External app tier check passed, tier .ld files are up to date")
+# Basebands of the external apps that are internal in this tier (per tier.txt) are
+# bundled into the firmware, whatever their position in baseband/CMakeLists.txt
+string(REGEX MATCH "INTERNAL_TAGS_T${FLASH_TIER}: ([^\n]*)" _ "${EXT_TIER_OUTPUT}")
+set(EXT_INTERNAL_TAGS "${CMAKE_MATCH_1}")
+message(STATUS "Basebands bundled for tier.txt-internal apps: ${EXT_INTERNAL_TAGS}")
+# Basebands never bundled into the firmware (to make room on small flash). Only list
+# a baseband whose internal apps are all removed from ui_navigation.cpp: internal apps
+# can't load basebands from the SD card. External apps carry their own copy.
+if(NOT DEFINED BASEBAND_EXCLUDE_TAGS)
+    set(BASEBAND_EXCLUDE_TAGS "")
+endif()
+if(BASEBAND_EXCLUDE_TAGS)
+    message(STATUS "Basebands excluded from the firmware: ${BASEBAND_EXCLUDE_TAGS}")
+endif()
 # Re-run CMake (and so the script) when markers or the navigation file change
 file(GLOB EXT_TIER_MARKERS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/firmware/application/external/*/tier.txt)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS

@@ -101,6 +101,10 @@ message(STATUS "Basebands bundled for tier.txt-internal apps: ${EXT_INTERNAL_TAG
 # can't load basebands from the SD card. External apps carry their own copy.
 if(NOT DEFINED BASEBAND_EXCLUDE_TAGS)
     set(BASEBAND_EXCLUDE_TAGS "")
+    if(FLASH_TIER EQUAL 0)
+        # [bench] Radiosonde, RDS TX: their apps are left out of tier 0 in ui_navigation.cpp
+        set(BASEBAND_EXCLUDE_TAGS PSON PRDS)
+    endif()
 endif()
 if(BASEBAND_EXCLUDE_TAGS)
     message(STATUS "Basebands excluded from the firmware: ${BASEBAND_EXCLUDE_TAGS}")
